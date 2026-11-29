@@ -3,6 +3,7 @@
     "avatar": "devlogo.png",
     "avatar_url": "devlogo.png",
     "bio": "Crafting fast, private, and powerful mobile apps, web applications, and open-source utilities. Explore my work, join our community, and get in touch!",
+    "contact": "https://t.me/R3V_X",
     "handle": "@R3V_X",
     "name": "R3V_X",
     "socials": [
@@ -24,7 +25,7 @@
       {
         "icon": "instagram",
         "name": "Instagram",
-        "url": "https://www.instagram.com/opeditzxx/?utm_source=qr&r=nametag"
+        "url": "https://www.instagram.com/yugankxdev?obrf=MTQ3eWhwdW9kY204Mg=="
       },
       {
         "icon": "github",
@@ -44,53 +45,6 @@
     "⭐ Favorites"
   ],
   "apps": [
-    {
-      "category": "Apps",
-      "changelog": "Added Privacy Features \nAdded more Shortcutkeys\nImprove speed \nFix bugs",
-      "description": "- Real-Time Media Streaming\n- Multipart Uploads\n- Deep Folder Nesting\n- Zero-Server System\n- AES Encryption\n- Cross-Device Access\n- %+ Reduced RAM Usage\n- Supports 100,000+ Files Without Crashes\n- Locked 60 FPS Smooth Scrolling\n- Offline Support\n- Cleaner, More Professional UI\n- Thumbnails Now Visible in Files and Dashboard\n- Instant Recovery — Data Rebuilds Even After Cache Is Cleared",
-      "downloadUrl": "https://github.com/myreleasesrpo0272/appstore/releases/download/v3.0.1/TG.Drive_3.0.0.1.apk",
-      "downloads": "",
-      "icon": "https://i.ibb.co/7JSWcffh/logo-1788241138.jpg",
-      "id": "6605d4f6",
-      "name": "TG Drive",
-      "pinned": false,
-      "rating": "",
-      "screenshots": [
-        "https://i.ibb.co/QjKQSg7B/file-350.jpg",
-        "https://i.ibb.co/PGx30Rrz/file-355.jpg",
-        "https://i.ibb.co/rRXkYQJG/file-354.jpg",
-        "https://i.ibb.co/F4r5vM8L/file-352.jpg",
-        "https://i.ibb.co/XrHLv9wR/file-351.jpg"
-      ],
-      "size": "10.35 MB",
-      "tagline": "🚀 TG Drive v3.0 — Officially Released!\nYour Telegram. Now your Unlimited Cloud Drive. ☁️",
-      "type": "app",
-      "updatedDate": "2026-09-11",
-      "version": "v1.0.2",
-      "versionHistory": [
-        {
-          "changelog": "Added Privacy Features \nAdded more Shortcutkeys\nImprove speed \nFix bugs",
-          "date": "2026-09-11",
-          "downloadUrl": "https://github.com/myreleasesrpo0272/appstore/releases/download/v3.0.1/TG.Drive_3.0.0.1.apk",
-          "size": "10.35 MB",
-          "version": "v3.0.0"
-        },
-        {
-          "changelog": "Release v3.0.0 — Bug fixes and performance improvements.",
-          "date": "2026-09-06",
-          "downloadUrl": "https://github.com/myreleasesrpo0272/appstore/releases/download/v3.0.0/TG.Drive_3.0.0.1.apk",
-          "size": "10.35 MB",
-          "version": "v3.0.0"
-        },
-        {
-          "changelog": "Release v3.0.0 — Bug fixes and performance improvements.",
-          "date": "2026-09-06",
-          "downloadUrl": "https://github.com/myreleasesrpo0272/appstore",
-          "size": "10.35 MB",
-          "version": "v3.0.0"
-        }
-      ]
-    },
     {
       "category": "Apps",
       "description": "- App analysis & comparison\n- Permission & AppOps management\n- APK backup, clone, decompile\n- DEX/Smali conversion tools\n- Native .so library analysis\n- Tracker scanning & SSL unpinning\n- Freeze/unfreeze & batch app control\n- Root-level data access\n- Full file management\n- Most tools work without root — some need ADB/Root for advanced features.",
@@ -391,20 +345,20 @@
       "logo": "https://i.ibb.co/tpfGXmDF/file-530.jpg",
       "name": "Pymob",
       "pinned": false,
-      "size": "4.0 MB",
-      "sourceUrl": "",
-      "tagline": "Designed especially for students who want to learn Python programming but don’t own a PC or laptop",
-      "type": "web",
-      "updatedDate": "2026-10-07",
-      "version": "v1.0.0",
-      "webUrl": "",
       "screenshots": [
         "https://i.ibb.co/LdFR9dRw/file-531.jpg",
         "https://i.ibb.co/wXzYrNr/file-532.jpg",
         "https://i.ibb.co/rGv6rqMn/file-533.jpg",
         "https://i.ibb.co/xKspMSNJ/file-534.jpg",
         "https://i.ibb.co/ZRMP1PQm/file-535.jpg"
-      ]
+      ],
+      "size": "4.0 MB",
+      "sourceUrl": "",
+      "tagline": "Designed especially for students who want to learn Python programming but don’t own a PC or laptop",
+      "type": "web",
+      "updatedDate": "2026-10-07",
+      "version": "v1.0.0",
+      "webUrl": ""
     }
   ]
 }
