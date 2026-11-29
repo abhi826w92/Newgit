@@ -177,11 +177,15 @@
       "webUrl": ""
     },
     {
+      "badge": "HOT",
       "category": "Web",
-      "description": "- Zero-RAM MTProto Streaming\n- Public REST API\n- Advanced Search & Filters\n- Recycle Bin + Auto-Restore\n- Starred Files & Custom Labels\n- Complete File Management\n- Instant File Duplication\n- Zero-Knowledge Architecture",
+      "description": "- Zero-RAM MTProto Streaming\n- End to End Encryption\n- Advanced Search & Filters\n- Recycle Bin + Auto-Restore\n- Starred Files & Custom Labels\n- Complete File Management\n- Instant File Duplication\n- Zero-Knowledge Architecture\n- Audio and M4 Video Streaming\n- Cross-device sync",
+      "downloadUrl": "",
       "downloads": "1K+",
+      "featured": false,
       "icon": "https://i.ibb.co/9HhDTnWy/logo-1788248452.jpg",
       "id": "b665d407",
+      "logo": "https://i.ibb.co/9HhDTnWy/logo-1788248452.jpg",
       "name": "TG Drive (Web)",
       "pinned": false,
       "rating": "5.0",
@@ -193,11 +197,12 @@
         "https://i.ibb.co/XrHLv9wR/file-351.jpg"
       ],
       "size": "Online Web App",
-      "tagline": "TG Drive v3.0 — Officially Released! Your Telegram. Now your Unlimited Cloud Drive.",
+      "sourceUrl": "",
+      "tagline": "TG Drive v3.5 — Officially Released! Your Telegram. Now your Unlimited Cloud Drive.",
       "type": "web",
-      "updatedDate": "2026-09-01",
+      "updatedDate": "2026-11-29",
       "version": "v3.0.0",
-      "webUrl": "tgdriveo.pages.dev"
+      "webUrl": "https://tgdriveo.pages.dev"
     },
     {
       "category": "TG Bots",
