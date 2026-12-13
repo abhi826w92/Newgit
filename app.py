@@ -509,7 +509,7 @@ def _run_telethon_coro(coro_fn):
     finally:
         loop.close()
 
-BOT_API_CHUNK_SIZE = 18 * 1024 * 1024  # 18 MB (under Telegram Bot API 20 MB download limit)
+BOT_API_CHUNK_SIZE = 10 * 1024 * 1024  # 10 MB (fast & reliable under Telegram Bot API 20 MB download limit)
 
 def _bot_api_send_document(channel_id, filepath, filename, caption=""):
     with open(filepath, "rb") as f:
