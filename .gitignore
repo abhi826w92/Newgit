@@ -1,0 +1,36 @@
+# Ignore plain-text environment files to prevent GitHub Secret Scanner revocation
+*.env
+.env
+scripts/**/.env
+scripts/**/*.env
+env
+**/env
+scripts/**/env
+scripts/**/**/env
+__pycache__/
+*.pyc
+.pytest_cache/
+.venvs/
+.venv/
+venv/
+.staging_*
+temp_*
+*.zip
+*.tar
+*.gz
+*.rar
+*.7z
+*.tar.gz
+*.tgz
+bash
+push_to_github.py
+bot.db
+bot.log
+
+# Private scripts, configs, vaults, and sessions (stored encrypted in Telegram Channel)
+scripts/
+bot_config.json
+.env_vault.json
+*.session
+*.session-journal
+*.tar.gz.enc
