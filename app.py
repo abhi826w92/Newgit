@@ -82,6 +82,7 @@ WORKFLOW_REF = os.environ.get("WORKFLOW_REF", "main").strip()
 STORAGE_CHANNEL_ID = os.environ.get("STORAGE_CHANNEL_ID", "").strip()
 TG_API_ID = os.environ.get("TG_API_ID", "").strip()
 TG_API_HASH = os.environ.get("TG_API_HASH", "").strip()
+VAULT_MASTER_KEY = os.environ.get("VAULT_MASTER_KEY", "").strip()
 
 # Default run duration: 2.0 hours (7200 seconds)
 RUN_DURATION_SECONDS = int(os.environ.get("RUN_DURATION_SECONDS", "7200"))
@@ -385,24 +386,40 @@ def encrypt_file_authenticated(src_path, dst_path):
         fout.seek(0)
         fout.write(nonce + mac.digest())
 
+def _get_candidate_vault_keys():
+    """Returns candidate 256-bit keys: VAULT_MASTER_KEY first, then TG_BOT_TOKEN, then legacy fallback."""
+    keys = []
+    for sec in [VAULT_MASTER_KEY, TG_BOT_TOKEN, "fallback_vault_salt_saini920_private_cloud"]:
+        if sec:
+            k = hashlib.sha256(sec.encode("utf-8")).digest()
+            if k not in keys:
+                keys.append(k)
+    return keys
+
 def decrypt_file_authenticated(src_path, dst_path):
-    """Verifies HMAC-SHA256 tag and decrypts file in streaming chunks."""
-    key = get_vault_master_key()
+    """Verifies HMAC-SHA256 tag (trying VAULT_MASTER_KEY then TG_BOT_TOKEN) and decrypts file."""
     file_size = os.path.getsize(src_path)
     if file_size < 48:
         raise ValueError("Encrypted backup file is too small or corrupted.")
     chunk_size = 65536
+    candidate_keys = _get_candidate_vault_keys()
     with open(src_path, "rb") as fin:
         header = fin.read(48)
         nonce, tag = header[:16], header[16:48]
-        mac = hmac.new(key, nonce, hashlib.sha256)
+        macs = [hmac.new(k, nonce, hashlib.sha256) for k in candidate_keys]
         while True:
             chunk = fin.read(chunk_size)
             if not chunk:
                 break
-            mac.update(chunk)
-        if not hmac.compare_digest(tag, mac.digest()):
-            raise ValueError("HMAC verification failed: wrong TG_BOT_TOKEN or corrupted backup.")
+            for m in macs:
+                m.update(chunk)
+        matched_key = None
+        for k, m in zip(candidate_keys, macs):
+            if hmac.compare_digest(tag, m.digest()):
+                matched_key = k
+                break
+        if matched_key is None:
+            raise ValueError("HMAC verification failed: wrong VAULT_MASTER_KEY/TG_BOT_TOKEN or corrupted backup.")
         fin.seek(48)
         counter = 0
         with open(dst_path, "wb") as fout:
@@ -412,7 +429,7 @@ def decrypt_file_authenticated(src_path, dst_path):
                     break
                 keystream = bytearray()
                 while len(keystream) < len(chunk):
-                    keystream.extend(hashlib.sha256(key + nonce + counter.to_bytes(4, "big")).digest())
+                    keystream.extend(hashlib.sha256(matched_key + nonce + counter.to_bytes(4, "big")).digest())
                     counter += 1
                 pt = bytes(a ^ b for a, b in zip(chunk, keystream[:len(chunk)]))
                 fout.write(pt)
@@ -2540,9 +2557,9 @@ def get_script_env_path(py_filename):
     return info["primary_dot_env"]
 
 def get_vault_master_key():
-    """Derives a 256-bit encryption key from the private TG_BOT_TOKEN secret."""
+    """Derives a 256-bit encryption key from VAULT_MASTER_KEY (preferred) or TG_BOT_TOKEN."""
     import hashlib
-    secret = TG_BOT_TOKEN or "fallback_vault_salt_saini920_private_cloud"
+    secret = VAULT_MASTER_KEY or TG_BOT_TOKEN or "fallback_vault_salt_saini920_private_cloud"
     return hashlib.sha256(secret.encode('utf-8')).digest()
 
 def encrypt_secret_data(plain_text: str) -> str:
@@ -2573,8 +2590,10 @@ def decrypt_secret_data(enc_b64: str) -> str:
         tag = raw[16:48]
         ciphertext = raw[48:]
         
-        # Test candidate keys: primary TG_BOT_TOKEN key first, then fallback salt
+        # Test candidate keys: VAULT_MASTER_KEY first, then TG_BOT_TOKEN, then fallback salt
         candidate_secrets = []
+        if VAULT_MASTER_KEY:
+            candidate_secrets.append(VAULT_MASTER_KEY)
         if TG_BOT_TOKEN:
             candidate_secrets.append(TG_BOT_TOKEN)
         candidate_secrets.append("fallback_vault_salt_saini920_private_cloud")
