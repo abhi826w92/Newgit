@@ -509,106 +509,154 @@ def _run_telethon_coro(coro_fn):
     finally:
         loop.close()
 
+BOT_API_CHUNK_SIZE = 18 * 1024 * 1024  # 18 MB (under Telegram Bot API 20 MB download limit)
+
+def _bot_api_send_document(channel_id, filepath, filename, caption=""):
+    with open(filepath, "rb") as f:
+        resp = requests.post(
+            f"{TG_BASE_URL}/sendDocument",
+            data={"chat_id": channel_id, "caption": caption} if caption else {"chat_id": channel_id},
+            files={"document": (filename, f)},
+            timeout=180
+        )
+    res_json = resp.json()
+    if not res_json.get("ok"):
+        raise RuntimeError(f"Bot API sendDocument failed: {res_json.get('description', 'unknown')}")
+    return res_json["result"]
+
 def backup_state_to_telegram_channel(reason="Auto-backup"):
-    """Encrypts workspace state and uploads + pins it to STORAGE_CHANNEL_ID."""
+    """Encrypts workspace state, splits into 18MB chunks, uploads via Bot API, and pins manifest."""
     channel_id = _parse_storage_channel_id()
     if not channel_id:
         return False, "STORAGE_CHANNEL_ID not configured"
 
     with tg_backup_lock:
         enc_path = os.path.join("/tmp", f"newgit_backup_{os.getpid()}.tar.gz.enc")
+        chunk_paths = []
+        manifest_path = os.path.join("/tmp", f"newgit_manifest_{os.getpid()}.json")
         try:
             flush_all_sqlite_databases()
             create_encrypted_state_archive(enc_path)
-            size_mb = os.path.getsize(enc_path) / (1024 * 1024)
+            total_size = os.path.getsize(enc_path)
+            size_mb = total_size / (1024 * 1024)
             ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+            chunk_file_ids = []
+            part_idx = 0
+            with open(enc_path, "rb") as fin:
+                while True:
+                    data = fin.read(BOT_API_CHUNK_SIZE)
+                    if not data:
+                        break
+                    part_idx += 1
+                    c_path = f"{enc_path}.part{part_idx}"
+                    chunk_paths.append(c_path)
+                    with open(c_path, "wb") as fout:
+                        fout.write(data)
+                    res = _bot_api_send_document(
+                        channel_id,
+                        c_path,
+                        f"newgit_state_part{part_idx}.enc",
+                        caption=f"📦 Backup part {part_idx} ({len(data)/(1024*1024):.2f} MB) | Run #{RUN_ID}"
+                    )
+                    chunk_file_ids.append(res["document"]["file_id"])
+
+            manifest = {
+                "version": 2,
+                "chunks": chunk_file_ids,
+                "size_bytes": total_size,
+                "timestamp_utc": ts,
+                "run_id": RUN_ID,
+                "reason": reason[:120]
+            }
+            with open(manifest_path, "w") as mf:
+                json.dump(manifest, mf, indent=2)
+
             caption = (
                 f"🔐 Newgit Encrypted State Backup\n"
                 f"🕒 {ts} | Run #{RUN_ID}\n"
-                f"📦 Size: {size_mb:.2f} MB\n"
+                f"📦 Size: {size_mb:.2f} MB ({len(chunk_file_ids)} part(s))\n"
                 f"📝 Reason: {reason[:120]}"
             )
-
-            if TG_API_ID and TG_API_HASH:
-                async def _upload(client):
-                    msg = await client.send_file(
-                        channel_id,
-                        enc_path,
-                        caption=caption,
-                        force_document=True,
-                        file_name="newgit_state_backup.tar.gz.enc"
-                    )
-                    await client.pin_message(channel_id, msg.id, notify=False)
-                    return msg.id
-
-                msg_id = _run_telethon_coro(_upload)
-                logger.info(f"✅ Telegram Channel backup uploaded & pinned (msg_id={msg_id}, {size_mb:.2f} MB)")
-                return True, f"Telegram backup saved ({size_mb:.2f} MB)"
-
-            # Fallback to Bot API if size < 48 MB
-            if size_mb < 48:
-                with open(enc_path, "rb") as f:
-                    resp = requests.post(
-                        f"{TG_BASE_URL}/sendDocument",
-                        data={"chat_id": channel_id, "caption": caption},
-                        files={"document": ("newgit_state_backup.tar.gz.enc", f)},
-                        timeout=120
-                    )
-                res_json = resp.json()
-                if res_json.get("ok"):
-                    msg_id = res_json["result"]["message_id"]
-                    requests.post(
-                        f"{TG_BASE_URL}/pinChatMessage",
-                        json={"chat_id": channel_id, "message_id": msg_id, "disable_notification": True},
-                        timeout=15
-                    )
-                    logger.info(f"✅ Telegram Channel backup uploaded via Bot API (msg_id={msg_id}, {size_mb:.2f} MB)")
-                    return True, f"Telegram backup saved ({size_mb:.2f} MB)"
-                return False, f"Bot API upload failed: {res_json.get('description', 'unknown')}"
-
-            return False, "Backup > 48MB and TG_API_ID/TG_API_HASH not set."
+            m_res = _bot_api_send_document(
+                channel_id,
+                manifest_path,
+                "newgit_backup_manifest.json",
+                caption=caption
+            )
+            msg_id = m_res["message_id"]
+            requests.post(
+                f"{TG_BASE_URL}/pinChatMessage",
+                json={"chat_id": channel_id, "message_id": msg_id, "disable_notification": True},
+                timeout=15
+            )
+            logger.info(f"✅ Telegram Channel backup uploaded & pinned (msg_id={msg_id}, {size_mb:.2f} MB, {len(chunk_file_ids)} parts)")
+            return True, f"Telegram backup saved ({size_mb:.2f} MB)"
         except Exception as e:
             logger.error(f"Telegram Channel backup failed: {e}")
             return False, str(e)
         finally:
-            if os.path.exists(enc_path):
-                try:
-                    os.remove(enc_path)
-                except Exception:
-                    pass
+            for p in [enc_path, manifest_path] + chunk_paths:
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except Exception:
+                        pass
 
 def restore_state_from_telegram_channel():
-    """Restores encrypted state from the pinned message in STORAGE_CHANNEL_ID on boot."""
+    """Restores encrypted state from the pinned manifest/backup in STORAGE_CHANNEL_ID on boot."""
     global config
     channel_id = _parse_storage_channel_id()
     if not channel_id:
         return False, "STORAGE_CHANNEL_ID not configured"
 
     enc_path = os.path.join("/tmp", f"newgit_restore_{os.getpid()}.tar.gz.enc")
+    tmp_dl = os.path.join("/tmp", f"newgit_pinned_{os.getpid()}.dat")
+    chunk_paths = []
     try:
-        if TG_API_ID and TG_API_HASH:
-            from telethon.tl.types import InputMessagePinned
+        chat_res = requests.get(f"{TG_BASE_URL}/getChat", params={"chat_id": channel_id}, timeout=20).json()
+        if not chat_res.get("ok"):
+            return False, f"getChat failed: {chat_res.get('description', 'unknown')}"
+        pinned = chat_res.get("result", {}).get("pinned_message", {})
+        doc = pinned.get("document")
+        if not doc:
+            return False, "No pinned backup document found in storage channel."
 
-            async def _download(client):
-                pinned = await client.get_messages(channel_id, ids=InputMessagePinned())
-                if not pinned or not getattr(pinned, "document", None):
-                    return False, "No pinned backup document found in storage channel."
-                await client.download_media(pinned, file=enc_path)
-                return True, "Downloaded via Telethon"
-
-            ok, msg = _run_telethon_coro(_download)
-            if not ok:
-                logger.warning(f"Telegram restore skipped: {msg}")
-                return False, msg
+        ok, err = download_tg_file(doc["file_id"], tmp_dl)
+        if not ok:
+            # Fallback to Telethon only if Bot API download failed (e.g., legacy >20MB single file)
+            if TG_API_ID and TG_API_HASH:
+                from telethon.tl.types import InputMessagePinned
+                async def _download(client):
+                    p_msg = await client.get_messages(channel_id, ids=InputMessagePinned())
+                    if not p_msg or not getattr(p_msg, "document", None):
+                        return False, "No pinned backup document found via Telethon."
+                    await client.download_media(p_msg, file=enc_path)
+                    return True, "Downloaded via Telethon"
+                ok_tl, msg_tl = _run_telethon_coro(_download)
+                if not ok_tl:
+                    return False, msg_tl
+            else:
+                return False, f"Bot API download failed: {err}"
         else:
-            # Fallback via Bot API getChat pinned_message (<= 20 MB only)
-            chat_res = requests.get(f"{TG_BASE_URL}/getChat", params={"chat_id": channel_id}, timeout=20).json()
-            pinned = chat_res.get("result", {}).get("pinned_message", {}) if chat_res.get("ok") else {}
-            doc = pinned.get("document")
-            if not doc:
-                return False, "No pinned backup document found (and TG_API_ID/TG_API_HASH not set)."
-            if not download_tg_file(doc["file_id"], enc_path):
-                return False, "Bot API download failed (file may exceed 20 MB; set TG_API_ID & TG_API_HASH)."
+            fname = doc.get("file_name", "")
+            if fname.endswith(".json"):
+                with open(tmp_dl, "r") as mf:
+                    manifest = json.load(mf)
+                chunks = manifest.get("chunks", [])
+                if not chunks:
+                    return False, "Backup manifest has no chunks."
+                with open(enc_path, "wb") as fout:
+                    for idx, fid in enumerate(chunks, 1):
+                        c_path = os.path.join("/tmp", f"newgit_dl_part{idx}_{os.getpid()}.enc")
+                        chunk_paths.append(c_path)
+                        c_ok, c_err = download_tg_file(fid, c_path)
+                        if not c_ok:
+                            return False, f"Failed downloading chunk {idx}/{len(chunks)}: {c_err}"
+                        with open(c_path, "rb") as fin:
+                            shutil.copyfileobj(fin, fout)
+            else:
+                shutil.move(tmp_dl, enc_path)
 
         extract_encrypted_state_archive(enc_path)
         config = load_config()
@@ -618,11 +666,12 @@ def restore_state_from_telegram_channel():
         logger.error(f"Telegram Channel restore failed: {e}")
         return False, str(e)
     finally:
-        if os.path.exists(enc_path):
-            try:
-                os.remove(enc_path)
-            except Exception:
-                pass
+        for p in [enc_path, tmp_dl] + chunk_paths:
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
 
 def background_tg_backup_loop():
     """Periodically backs up state to Telegram Channel every 20 minutes."""
