@@ -436,12 +436,55 @@ def decrypt_file_authenticated(src_path, dst_path):
 
 def _tar_exclude_filter(tarinfo):
     parts = tarinfo.name.replace("\\", "/").split("/")
-    skip_dirs = {".venvs", "venv", ".venv", "__pycache__", ".git", ".pytest_cache"}
+    skip_dirs = {".venvs", "venv", ".venv", "__pycache__", ".git", ".pytest_cache", "cache"}
     if any(p in skip_dirs or p.startswith("temp_") for p in parts):
         return None
     if tarinfo.name.endswith(".pyc"):
         return None
     return tarinfo
+
+_last_backup_fingerprint = None
+_last_backup_history = []
+MAX_CHANNEL_BACKUPS = 3
+
+def _compute_workspace_state_fingerprint():
+    """Fast deterministic SHA-256 fingerprint of scripts/ (non-excluded), bot_config.json, and .env_vault.json."""
+    h = hashlib.sha256()
+    skip_dirs = {".venvs", "venv", ".venv", "__pycache__", ".git", ".pytest_cache", "cache"}
+    entries = []
+    if os.path.exists(SCRIPTS_DIR):
+        for root, dirs, files in os.walk(SCRIPTS_DIR):
+            dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not d.startswith("temp_"))
+            for fname in sorted(files):
+                if fname.endswith(".pyc"):
+                    continue
+                fpath = os.path.join(root, fname)
+                try:
+                    st = os.stat(fpath)
+                    rel = os.path.relpath(fpath, WORKSPACE_DIR).replace("\\", "/")
+                    entries.append(f"{rel}:{st.st_size}:{int(st.st_mtime_ns)}")
+                except OSError:
+                    pass
+    for cfg_name in ["bot_config.json", ".env_vault.json"]:
+        fpath = os.path.join(WORKSPACE_DIR, cfg_name)
+        if os.path.exists(fpath):
+            try:
+                st = os.stat(fpath)
+                entries.append(f"{cfg_name}:{st.st_size}:{int(st.st_mtime_ns)}")
+            except OSError:
+                pass
+    h.update("\n".join(entries).encode("utf-8"))
+    return h.hexdigest()
+
+def _bot_api_delete_message(channel_id, message_id):
+    try:
+        requests.post(
+            f"{TG_BASE_URL}/deleteMessage",
+            json={"chat_id": channel_id, "message_id": message_id},
+            timeout=10
+        )
+    except Exception:
+        pass
 
 def create_encrypted_state_archive(out_enc_path):
     """Packs scripts/, bot_config.json, and .env_vault.json into an encrypted .tar.gz.enc."""
@@ -524,8 +567,9 @@ def _bot_api_send_document(channel_id, filepath, filename, caption=""):
         raise RuntimeError(f"Bot API sendDocument failed: {res_json.get('description', 'unknown')}")
     return res_json["result"]
 
-def backup_state_to_telegram_channel(reason="Auto-backup"):
-    """Encrypts workspace state, splits into 18MB chunks, uploads via Bot API, and pins manifest."""
+def backup_state_to_telegram_channel(reason="Auto-backup", force=False):
+    """Encrypts workspace state, skips if unchanged, splits into 10MB chunks, uploads via Bot API, pins manifest, and keeps last 3 backups."""
+    global _last_backup_fingerprint, _last_backup_history
     channel_id = _parse_storage_channel_id()
     if not channel_id:
         return False, "STORAGE_CHANNEL_ID not configured"
@@ -536,12 +580,18 @@ def backup_state_to_telegram_channel(reason="Auto-backup"):
         manifest_path = os.path.join("/tmp", f"newgit_manifest_{os.getpid()}.json")
         try:
             flush_all_sqlite_databases()
+            current_fp = _compute_workspace_state_fingerprint()
+            if not force and _last_backup_fingerprint == current_fp:
+                logger.info("⏭️ Skipping Telegram backup (no workspace changes since last backup).")
+                return True, "No changes since last backup"
+
             create_encrypted_state_archive(enc_path)
             total_size = os.path.getsize(enc_path)
             size_mb = total_size / (1024 * 1024)
             ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
             chunk_file_ids = []
+            part_msg_ids = []
             part_idx = 0
             with open(enc_path, "rb") as fin:
                 while True:
@@ -560,14 +610,37 @@ def backup_state_to_telegram_channel(reason="Auto-backup"):
                         caption=f"📦 Backup part {part_idx} ({len(data)/(1024*1024):.2f} MB) | Run #{RUN_ID}"
                     )
                     chunk_file_ids.append(res["document"]["file_id"])
+                    part_msg_ids.append(res["message_id"])
 
+            # Load existing history from channel if in-memory history is empty
+            history = list(_last_backup_history)
+            if not history:
+                try:
+                    chat_res = requests.get(f"{TG_BASE_URL}/getChat", params={"chat_id": channel_id}, timeout=15).json()
+                    old_doc = (chat_res.get("result", {}).get("pinned_message", {}) or {}).get("document", {})
+                    if old_doc and old_doc.get("file_name", "").endswith(".json"):
+                        tmp_old_mf = os.path.join("/tmp", f"newgit_old_mf_{os.getpid()}.json")
+                        ok_mf, _ = download_tg_file(old_doc["file_id"], tmp_old_mf)
+                        if ok_mf:
+                            with open(tmp_old_mf, "r") as omf:
+                                old_manifest = json.load(omf)
+                            history = list(old_manifest.get("history", []))
+                        if os.path.exists(tmp_old_mf):
+                            os.remove(tmp_old_mf)
+                except Exception:
+                    pass
+
+            # Prepare new manifest (cleanup happens after pinning new manifest)
+            updated_history = history[-(MAX_CHANNEL_BACKUPS - 1):] if MAX_CHANNEL_BACKUPS > 1 else []
             manifest = {
                 "version": 2,
                 "chunks": chunk_file_ids,
+                "part_msg_ids": part_msg_ids,
                 "size_bytes": total_size,
                 "timestamp_utc": ts,
                 "run_id": RUN_ID,
-                "reason": reason[:120]
+                "reason": reason[:120],
+                "history": updated_history
             }
             with open(manifest_path, "w") as mf:
                 json.dump(manifest, mf, indent=2)
@@ -590,6 +663,17 @@ def backup_state_to_telegram_channel(reason="Auto-backup"):
                 json={"chat_id": channel_id, "message_id": msg_id, "disable_notification": True},
                 timeout=15
             )
+
+            # Record current backup in history and prune backups older than MAX_CHANNEL_BACKUPS
+            history.append({"manifest_msg_id": msg_id, "part_msg_ids": part_msg_ids})
+            while len(history) > MAX_CHANNEL_BACKUPS:
+                stale = history.pop(0)
+                for mid in [stale.get("manifest_msg_id")] + stale.get("part_msg_ids", []):
+                    if mid:
+                        _bot_api_delete_message(channel_id, mid)
+
+            _last_backup_history = history
+            _last_backup_fingerprint = current_fp
             logger.info(f"✅ Telegram Channel backup uploaded & pinned (msg_id={msg_id}, {size_mb:.2f} MB, {len(chunk_file_ids)} parts)")
             return True, f"Telegram backup saved ({size_mb:.2f} MB)"
         except Exception as e:
@@ -605,7 +689,7 @@ def backup_state_to_telegram_channel(reason="Auto-backup"):
 
 def restore_state_from_telegram_channel():
     """Restores encrypted state from the pinned manifest/backup in STORAGE_CHANNEL_ID on boot."""
-    global config
+    global config, _last_backup_fingerprint, _last_backup_history
     channel_id = _parse_storage_channel_id()
     if not channel_id:
         return False, "STORAGE_CHANNEL_ID not configured"
@@ -643,6 +727,10 @@ def restore_state_from_telegram_channel():
             if fname.endswith(".json"):
                 with open(tmp_dl, "r") as mf:
                     manifest = json.load(mf)
+                hist = list(manifest.get("history", []))
+                if pinned.get("message_id") and manifest.get("part_msg_ids"):
+                    hist.append({"manifest_msg_id": pinned["message_id"], "part_msg_ids": manifest["part_msg_ids"]})
+                _last_backup_history = hist[-MAX_CHANNEL_BACKUPS:]
                 chunks = manifest.get("chunks", [])
                 if not chunks:
                     return False, "Backup manifest has no chunks."
@@ -660,6 +748,7 @@ def restore_state_from_telegram_channel():
 
         extract_encrypted_state_archive(enc_path)
         config = load_config()
+        _last_backup_fingerprint = _compute_workspace_state_fingerprint()
         logger.info("✅ Restored scripts/, bot_config.json, and .env_vault.json from Telegram Channel!")
         return True, "Restored from Telegram Channel"
     except Exception as e:
