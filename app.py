@@ -617,6 +617,16 @@ def background_tg_backup_loop():
         if IS_RUNNING and STORAGE_CHANNEL_ID:
             backup_state_to_telegram_channel("Periodic 20m snapshot")
 
+def trigger_async_tg_backup(reason="State changed"):
+    """Triggers a non-blocking Telegram Channel backup after real-time state changes."""
+    if STORAGE_CHANNEL_ID:
+        threading.Thread(
+            target=backup_state_to_telegram_channel,
+            args=(reason,),
+            daemon=True,
+            name="AsyncTGBackup"
+        ).start()
+
 # ---------------------------------------------------------------------------
 # GitHub Git Auto-Sync
 # ---------------------------------------------------------------------------
@@ -2763,6 +2773,7 @@ def write_script_env(py_filename, env_dict):
         for vk in info["vault_save_keys"]:
             vault[vk] = encrypted_ciphertext
         save_env_vault(vault)
+        trigger_async_tg_backup(f"Wipe env for {fname}")
         
         # 4. Asynchronously sync to GitHub in background (NEVER block Telegram polling!)
         commit_desc = f"Update encrypted vault for {info['display_name']}"
@@ -4228,6 +4239,7 @@ def handle_callback_query(callback_id, chat_id, user_id, message_id, data):
         for vk in info.get("vault_save_keys", []):
             vault.pop(vk, None)
         save_env_vault(vault)
+        trigger_async_tg_backup(f"Wipe env for {fname}")
         
         # 2. Delete all physical .env and env files across all project directories
         for ef in info.get("env_file_candidates", []):
@@ -5361,6 +5373,7 @@ def handle_callback_query(callback_id, chat_id, user_id, message_id, data):
             return
             
         ok, info = purge_project_or_script_completely(raw_target)
+        trigger_async_tg_backup(f"Delete {info.get('display_name', raw_target)}")
         answer_callback(callback_id, f"🗑️ {info['display_name']} & all associated files/ENVs deleted everywhere!", show_alert=True)
         show_files_view(chat_id, message_id)
 
