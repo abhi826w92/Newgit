@@ -508,6 +508,7 @@ def _tar_exclude_filter(tarinfo):
 
 _last_backup_fingerprint = None
 _last_backup_history = []
+_restore_failed_on_boot = False
 MAX_CHANNEL_BACKUPS = 3
 
 def _compute_workspace_state_fingerprint():
@@ -647,6 +648,11 @@ def backup_state_to_telegram_channel(reason="Auto-backup", force=False):
         manifest_path = os.path.join("/tmp", f"newgit_manifest_{os.getpid()}.json")
         try:
             flush_all_sqlite_databases()
+            if _restore_failed_on_boot:
+                real_items = [f for f in os.listdir(SCRIPTS_DIR) if not f.startswith(".")] if os.path.exists(SCRIPTS_DIR) else []
+                if not real_items:
+                    logger.warning("⚠️ Skipping backup because boot restore failed and scripts/ is empty (protecting channel backup).")
+                    return False, "Skipped: boot restore failed and scripts/ is empty"
             current_fp = _compute_workspace_state_fingerprint()
             if not force and _last_backup_fingerprint == current_fp:
                 logger.info("⏭️ Skipping Telegram backup (no workspace changes since last backup).")
@@ -6365,8 +6371,22 @@ def main():
 
     # Restore hidden scripts/, bot_config.json, and .env_vault.json from Private Telegram Channel
     if STORAGE_CHANNEL_ID:
-        ok_rest, msg_rest = restore_state_from_telegram_channel()
-        logger.info(f"Telegram Channel restore status: {ok_rest} ({msg_rest})")
+        global _restore_failed_on_boot
+        ok_rest, msg_rest = False, "Not run"
+        for attempt in range(1, 4):
+            ok_rest, msg_rest = restore_state_from_telegram_channel()
+            logger.info(f"Telegram Channel restore attempt {attempt}/3: {ok_rest} ({msg_rest})")
+            if ok_rest:
+                _restore_failed_on_boot = False
+                break
+            time.sleep(3)
+        if not ok_rest:
+            _restore_failed_on_boot = True
+            notify_all_admins(
+                f"⚠️ <b>Telegram Channel Restore Failed on Boot:</b>\n"
+                f"<code>{html.escape(str(msg_rest))}</code>\n\n"
+                f"<i>Channel backup was NOT overwritten. Check GitHub Secrets (VAULT_MASTER_KEY / STORAGE_CHANNEL_ID) or Actions logs.</i>"
+            )
 
     # Restore all private environments from encoded vault (100% safe from secret scanner!)
     restore_all_env_vaults_on_boot()
