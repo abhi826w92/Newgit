@@ -328,13 +328,28 @@ def send_tg_document(chat_id, filepath, caption="", reply_markup=None):
     except Exception as e:
         send_tg_message(chat_id, f"❌ Failed to send document: {e}")
 
-def download_tg_file(file_id, destination_path):
+def download_tg_file(file_id, destination_path, chat_id=None, message_id=None):
     try:
         url = f"{TG_BASE_URL}/getFile?file_id={file_id}"
         resp = requests.get(url, timeout=10).json()
         if not resp.get("ok"):
             err_msg = resp.get("description", "Could not retrieve file path from Telegram.")
             if "too big" in err_msg.lower():
+                # Fallback to MTProto (Telethon) for files > 20 MB (up to 2 GB)
+                if chat_id is not None and message_id is not None and TG_API_ID and TG_API_HASH:
+                    try:
+                        async def _dl_mtproto(client):
+                            msg_obj = await client.get_messages(int(chat_id), ids=int(message_id))
+                            if not msg_obj or not getattr(msg_obj, "media", None):
+                                return False, "MTProto: message or media not found."
+                            await client.download_media(msg_obj, file=destination_path)
+                            return True, None
+                        ok_mt, err_mt = _run_telethon_coro(_dl_mtproto)
+                        if ok_mt and os.path.exists(destination_path):
+                            return True, None
+                        return False, f"MTProto download failed: {err_mt}"
+                    except Exception as mt_e:
+                        return False, f"MTProto download error: {mt_e}"
                 err_msg += " (Telegram Bot API has a 20MB file limit for bots)."
             return False, err_msg
         
@@ -529,28 +544,32 @@ def extract_encrypted_state_archive(enc_path):
             except Exception:
                 pass
 
+_telethon_lock = threading.Lock()
+
 def _run_telethon_coro(coro_fn):
-    """Runs an async Telethon coroutine using bot_token on a dedicated event loop."""
+    """Runs an async Telethon coroutine using a persistent session file (prevents ImportBotAuthorizationRequest FloodWait)."""
     import asyncio
     from telethon import TelegramClient
-    from telethon.sessions import MemorySession
 
     if not (TG_API_ID and TG_API_HASH and TG_BOT_TOKEN):
         raise RuntimeError("TG_API_ID, TG_API_HASH, or TG_BOT_TOKEN is not configured.")
 
+    session_path = os.path.join("/tmp", "newgit_mtproto_bot")
+
     async def _runner():
-        client = TelegramClient(MemorySession(), int(TG_API_ID), TG_API_HASH)
+        client = TelegramClient(session_path, int(TG_API_ID), TG_API_HASH)
         await client.start(bot_token=TG_BOT_TOKEN)
         try:
             return await coro_fn(client)
         finally:
             await client.disconnect()
 
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(_runner())
-    finally:
-        loop.close()
+    with _telethon_lock:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(_runner())
+        finally:
+            loop.close()
 
 BOT_API_CHUNK_SIZE = 10 * 1024 * 1024  # 10 MB (fast & reliable under Telegram Bot API 20 MB download limit)
 
@@ -5728,7 +5747,7 @@ def handle_callback_query(callback_id, chat_id, user_id, message_id, data):
 # ---------------------------------------------------------------------------
 # Document & File Upload Handler
 # ---------------------------------------------------------------------------
-def handle_document_upload(chat_id, user_id, doc):
+def handle_document_upload(chat_id, user_id, doc, message_id=None):
     if not is_admin(user_id):
         send_tg_message(chat_id, f"⛔ <b>Access Denied:</b> User ID <code>{user_id}</code> is not authorized.")
         return
@@ -5747,7 +5766,7 @@ def handle_document_upload(chat_id, user_id, doc):
             # Stage download in workspace
             staging_path = os.path.join(WORKSPACE_DIR, f".staging_{user_id}_{int(time.time())}_{file_name}")
             send_tg_message(chat_id, f"📥 <b>Receiving {file_name}...</b>")
-            ok, err = download_tg_file(file_id, staging_path)
+            ok, err = download_tg_file(file_id, staging_path, chat_id=chat_id, message_id=message_id)
             if not ok:
                 send_tg_message(chat_id, f"❌ Download failed: {err}")
                 return
@@ -5795,7 +5814,7 @@ def handle_document_upload(chat_id, user_id, doc):
         if os.path.exists(target_dir) or is_zip_running:
             staging_path = os.path.join(WORKSPACE_DIR, f".staging_{user_id}_{int(time.time())}_{file_name}")
             send_tg_message(chat_id, f"📥 <b>Receiving {file_name}...</b>")
-            ok, err = download_tg_file(file_id, staging_path)
+            ok, err = download_tg_file(file_id, staging_path, chat_id=chat_id, message_id=message_id)
             if not ok:
                 send_tg_message(chat_id, f"❌ Download failed: {err}")
                 return
@@ -5834,7 +5853,7 @@ def handle_document_upload(chat_id, user_id, doc):
     download_dest = os.path.join(WORKSPACE_DIR, f".staging_{user_id}_{int(time.time())}_{file_name}") if is_zip else scripts_path
     
     send_tg_message(chat_id, f"📥 <b>Receiving {file_name}...</b>")
-    ok, err = download_tg_file(file_id, download_dest)
+    ok, err = download_tg_file(file_id, download_dest, chat_id=chat_id, message_id=message_id)
     
     if not ok:
         send_tg_message(chat_id, f"❌ Download failed: {err}")
@@ -6176,9 +6195,9 @@ def safe_handle_text_message(chat_id, user_id, text):
         except Exception:
             pass
 
-def safe_handle_document_upload(chat_id, user_id, doc):
+def safe_handle_document_upload(chat_id, user_id, doc, message_id=None):
     try:
-        handle_document_upload(chat_id, user_id, doc)
+        handle_document_upload(chat_id, user_id, doc, message_id=message_id)
     except Exception as e:
         logger.error(f"❌ Error in handle_document_upload: {e}\n{traceback.format_exc()}")
         try:
@@ -6250,7 +6269,7 @@ def telegram_polling_loop():
                             elif "document" in msg:
                                 threading.Thread(
                                     target=safe_handle_document_upload,
-                                    args=(chat_id, user_id, msg["document"]),
+                                    args=(chat_id, user_id, msg["document"], msg.get("message_id")),
                                     daemon=True
                                 ).start()
             elif resp.status_code == 409:
