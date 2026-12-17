@@ -328,7 +328,22 @@ def send_tg_document(chat_id, filepath, caption="", reply_markup=None):
     except Exception as e:
         send_tg_message(chat_id, f"❌ Failed to send document: {e}")
 
-def download_tg_file(file_id, destination_path, chat_id=None, message_id=None):
+def _format_progress_bar(current, total, start_ts, file_name="file", via="Bot API"):
+    pct = (current / total * 100) if total > 0 else 0
+    filled = int(pct // 10)
+    bar = "█" * filled + "░" * (10 - filled)
+    elapsed = max(time.time() - start_ts, 0.1)
+    speed_mb = (current / (1024 * 1024)) / elapsed
+    cur_mb = current / (1024 * 1024)
+    tot_mb = total / (1024 * 1024)
+    safe_name = html.escape(str(file_name))
+    return (
+        f"📥 <b>Downloading {safe_name}</b> <i>({via})</i>\n"
+        f"<code>[{bar}] {pct:.1f}%</code>\n"
+        f"📦 <code>{cur_mb:.2f} / {tot_mb:.2f} MB</code> • ⚡ <code>{speed_mb:.2f} MB/s</code>"
+    )
+
+def download_tg_file(file_id, destination_path, chat_id=None, message_id=None, status_msg_id=None, file_name="file"):
     try:
         url = f"{TG_BASE_URL}/getFile?file_id={file_id}"
         resp = requests.get(url, timeout=10).json()
@@ -338,12 +353,28 @@ def download_tg_file(file_id, destination_path, chat_id=None, message_id=None):
                 # Fallback to MTProto (Telethon) for files > 20 MB (up to 2 GB)
                 if chat_id is not None and message_id is not None and TG_API_ID and TG_API_HASH:
                     try:
+                        start_ts = time.time()
+                        last_edit = [0.0]
+
+                        def _mt_progress(received, total):
+                            if not status_msg_id or not total:
+                                return
+                            now = time.time()
+                            if (now - last_edit[0] >= 2.5) or (received >= total):
+                                last_edit[0] = now
+                                edit_tg_message(
+                                    chat_id,
+                                    status_msg_id,
+                                    _format_progress_bar(received, total, start_ts, file_name, via="MTProto")
+                                )
+
                         async def _dl_mtproto(client):
                             msg_obj = await client.get_messages(int(chat_id), ids=int(message_id))
                             if not msg_obj or not getattr(msg_obj, "media", None):
                                 return False, "MTProto: message or media not found."
-                            await client.download_media(msg_obj, file=destination_path)
+                            await client.download_media(msg_obj, file=destination_path, progress_callback=_mt_progress)
                             return True, None
+
                         ok_mt, err_mt = _run_telethon_coro(_dl_mtproto)
                         if ok_mt and os.path.exists(destination_path):
                             return True, None
@@ -352,14 +383,31 @@ def download_tg_file(file_id, destination_path, chat_id=None, message_id=None):
                         return False, f"MTProto download error: {mt_e}"
                 err_msg += " (Telegram Bot API has a 20MB file limit for bots)."
             return False, err_msg
-        
+
         file_path = resp["result"]["file_path"]
         download_url = f"https://api.telegram.org/file/bot{TG_BOT_TOKEN}/{file_path}"
-        
-        file_resp = requests.get(download_url, timeout=45)
+
+        file_resp = requests.get(download_url, stream=True, timeout=60)
         if file_resp.status_code == 200:
+            total = int(file_resp.headers.get("Content-Length", 0) or 0)
+            received = 0
+            start_ts = time.time()
+            last_edit = 0.0
             with open(destination_path, "wb") as f:
-                f.write(file_resp.content)
+                for chunk in file_resp.iter_content(chunk_size=262144):
+                    if not chunk:
+                        continue
+                    f.write(chunk)
+                    received += len(chunk)
+                    if status_msg_id and total > 0:
+                        now = time.time()
+                        if (now - last_edit >= 2.5) or (received >= total):
+                            last_edit = now
+                            edit_tg_message(
+                                chat_id,
+                                status_msg_id,
+                                _format_progress_bar(received, total, start_ts, file_name, via="Bot API")
+                            )
             return True, None
         return False, f"HTTP Error {file_resp.status_code}"
     except Exception as e:
@@ -5765,8 +5813,9 @@ def handle_document_upload(chat_id, user_id, doc, message_id=None):
         if os.path.exists(scripts_path) or file_name in active:
             # Stage download in workspace
             staging_path = os.path.join(WORKSPACE_DIR, f".staging_{user_id}_{int(time.time())}_{file_name}")
-            send_tg_message(chat_id, f"📥 <b>Receiving {file_name}...</b>")
-            ok, err = download_tg_file(file_id, staging_path, chat_id=chat_id, message_id=message_id)
+            recv_resp = send_tg_message(chat_id, f"📥 <b>Receiving {file_name}...</b>")
+            status_msg_id = recv_resp.get("result", {}).get("message_id") if isinstance(recv_resp, dict) else None
+            ok, err = download_tg_file(file_id, staging_path, chat_id=chat_id, message_id=message_id, status_msg_id=status_msg_id, file_name=file_name)
             if not ok:
                 send_tg_message(chat_id, f"❌ Download failed: {err}")
                 return
@@ -5813,8 +5862,9 @@ def handle_document_upload(chat_id, user_id, doc, message_id=None):
         
         if os.path.exists(target_dir) or is_zip_running:
             staging_path = os.path.join(WORKSPACE_DIR, f".staging_{user_id}_{int(time.time())}_{file_name}")
-            send_tg_message(chat_id, f"📥 <b>Receiving {file_name}...</b>")
-            ok, err = download_tg_file(file_id, staging_path, chat_id=chat_id, message_id=message_id)
+            recv_resp = send_tg_message(chat_id, f"📥 <b>Receiving {file_name}...</b>")
+            status_msg_id = recv_resp.get("result", {}).get("message_id") if isinstance(recv_resp, dict) else None
+            ok, err = download_tg_file(file_id, staging_path, chat_id=chat_id, message_id=message_id, status_msg_id=status_msg_id, file_name=file_name)
             if not ok:
                 send_tg_message(chat_id, f"❌ Download failed: {err}")
                 return
@@ -5852,8 +5902,9 @@ def handle_document_upload(chat_id, user_id, doc, message_id=None):
 
     download_dest = os.path.join(WORKSPACE_DIR, f".staging_{user_id}_{int(time.time())}_{file_name}") if is_zip else scripts_path
     
-    send_tg_message(chat_id, f"📥 <b>Receiving {file_name}...</b>")
-    ok, err = download_tg_file(file_id, download_dest, chat_id=chat_id, message_id=message_id)
+    recv_resp = send_tg_message(chat_id, f"📥 <b>Receiving {file_name}...</b>")
+    status_msg_id = recv_resp.get("result", {}).get("message_id") if isinstance(recv_resp, dict) else None
+    ok, err = download_tg_file(file_id, download_dest, chat_id=chat_id, message_id=message_id, status_msg_id=status_msg_id, file_name=file_name)
     
     if not ok:
         send_tg_message(chat_id, f"❌ Download failed: {err}")
